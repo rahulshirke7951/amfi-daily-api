@@ -127,7 +127,7 @@ def parse_and_insert(file_name):
         # no valid NAV rows. This makes parser/feed regressions fail loudly.
         if inserted == 0:
             conn.rollback()
-            raise RuntimeError(
+            raise SystemExit(
                 "No valid NAV records were inserted or updated; refusing to "
                 "publish an empty database. Check the AMFI input format."
             )
