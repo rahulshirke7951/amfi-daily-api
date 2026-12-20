@@ -64,8 +64,15 @@ def parse_and_insert(file_name):
                 if is_scheme_row(line):
                     parts = [p.strip() for p in line.split(";")]
 
-                    # Ensure we have enough columns (Code, ISIN1, ISIN2, Name, NAV, Date)
-                    if len(parts) < 6:
+                    # AMFI currently publishes 8 columns:
+                    # Code, ISIN1, ISIN2, Name, Plan, Option, NAV, Date.
+                    # Retain support for the legacy 6-column format:
+                    # Code, ISIN1, ISIN2, Name, NAV, Date.
+                    if len(parts) >= 8:
+                        nav_index, date_index = 6, 7
+                    elif len(parts) >= 6:
+                        nav_index, date_index = 4, 5
+                    else:
                         skipped += 1
                         continue
 
@@ -74,16 +81,16 @@ def parse_and_insert(file_name):
                         isin_growth = None if parts[1] in ("-", "") else parts[1]
                         isin_reinv  = None if parts[2] in ("-", "") else parts[2]
                         scheme_name = parts[3]
-                        
-                        # --- NAV PROTECTION ---
-                        nav_str = parts[4].replace(",", "")
+
+                        # Plan and Option are intentionally not added to the
+                        # database, preserving the existing table schema.
+                        nav_str = parts[nav_index].replace(",", "")
                         if nav_str.upper() == "N/A" or not nav_str:
                             skipped += 1
                             continue
                         nav = float(nav_str)
 
-                        # --- DATE PROTECTION (Explicit) ---
-                        raw_nav_date = parts[5]
+                        raw_nav_date = parts[date_index]
                         if not raw_nav_date:
                             skipped += 1
                             continue
@@ -110,12 +117,22 @@ def parse_and_insert(file_name):
                         skipped += 1
                         continue
 
-        conn.commit()
         print("-" * 30)
         print(f"📊 Processing Complete for: {file_name}")
         print(f"✅ Records Inserted/Updated: {inserted}")
         print(f"⚠️ Records Skipped:          {skipped}")
         print("-" * 30)
+
+        # Never publish a newly generated database when the input produced
+        # no valid NAV rows. This makes parser/feed regressions fail loudly.
+        if inserted == 0:
+            conn.rollback()
+            raise RuntimeError(
+                "No valid NAV records were inserted or updated; refusing to "
+                "publish an empty database. Check the AMFI input format."
+            )
+
+        conn.commit()
 
     except FileNotFoundError:
         print(f"❌ Error: The file '{file_name}' was not found.")
