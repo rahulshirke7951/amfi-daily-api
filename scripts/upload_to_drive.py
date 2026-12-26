@@ -13,8 +13,10 @@ def main():
     token = os.environ.get("AMFI_DRIVE_UPLOAD_TOKEN", "").strip()
 
     if not endpoint or not token:
-        print("Google Drive upload skipped: GitHub Actions secrets are not configured.")
-        return
+        raise SystemExit(
+            "Google Drive upload cannot run: configure AMFI_DRIVE_UPLOAD_URL "
+            "and AMFI_DRIVE_UPLOAD_TOKEN in GitHub Actions secrets."
+        )
 
     if not DB_PATH.exists():
         raise SystemExit("mf.db was not found.")
