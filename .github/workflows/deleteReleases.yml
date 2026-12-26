@@ -6,79 +6,83 @@ on:
   workflow_dispatch:
     inputs:
       dry_run:
-        description: "Run in dry mode (true/false)"
-        default: "false"
+        description: "true = preview only; false = delete old releases"
+        type: choice
+        options:
+          - "true"
+          - "false"
+        default: "true"
       keep_latest:
-        description: "Number of latest releases to keep"
-        default: "20"
+        description: "Number of newest database backups to retain"
+        default: "3"
+
+permissions:
+  contents: write
 
 jobs:
   cleanup:
     runs-on: ubuntu-latest
-
     steps:
-      - name: Cleanup old releases
+      - name: Keep only the newest releases
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
-          DRY_RUN: ${{ github.event.inputs.dry_run || 'false' }}
-          KEEP_LATEST: ${{ github.event.inputs.keep_latest || '5' }}
+          DRY_RUN: ${{ inputs.dry_run || 'false' }}
+          KEEP_LATEST: ${{ inputs.keep_latest || '3' }}
         run: |
-          set -e
+          set -euo pipefail
 
-          echo "Repo: $REPO"
-          echo "Dry Run: $DRY_RUN"
-          echo "Keep Latest: $KEEP_LATEST"
+          if ! [[ "$KEEP_LATEST" =~ ^[1-9][0-9]*$ ]]; then
+            echo "keep_latest must be a positive whole number."
+            exit 1
+          fi
+          if [[ "$DRY_RUN" != "true" && "$DRY_RUN" != "false" ]]; then
+            echo "dry_run must be true or false."
+            exit 1
+          fi
 
-          NOW=$(date +%s)
-          CUTOFF=$((NOW - 30*24*60*60))
+          echo "Repository: $REPO"
+          echo "Dry run: $DRY_RUN"
+          echo "Keeping newest releases: $KEEP_LATEST"
 
-          echo "Fetching releases..."
+          releases="$(curl -fsSL \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/$REPO/releases?per_page=100")"
 
-          releases=$(curl -s -H "Authorization: token $GITHUB_TOKEN" \
-            "https://api.github.com/repos/$REPO/releases?per_page=100")
-
-          # Sort releases by created_at (newest first)
-          sorted=$(echo "$releases" | jq 'sort_by(.created_at) | reverse')
+          total="$(echo "$releases" | jq 'length')"
+          echo "Releases found: $total"
 
           index=0
+          while IFS= read -r release; do
+            index=$((index + 1))
+            id="$(echo "$release" | jq -r '.id')"
+            tag="$(echo "$release" | jq -r '.tag_name')"
 
-          echo "$sorted" | jq -c '.[]' | while read release; do
-            id=$(echo "$release" | jq -r '.id')
-            tag=$(echo "$release" | jq -r '.tag_name')
-            created=$(echo "$release" | jq -r '.created_at')
-
-            created_ts=$(date -d "$created" +%s)
-
-            index=$((index+1))
-
-            # Skip latest N releases
             if [ "$index" -le "$KEEP_LATEST" ]; then
-              echo "KEEP (latest): $tag"
+              echo "KEEP ($index/$KEEP_LATEST): $tag"
               continue
             fi
 
-            # Skip if not older than 30 days
-            if [ "$created_ts" -gt "$CUTOFF" ]; then
-              echo "KEEP (recent): $tag"
+            if [ "$DRY_RUN" = "true" ]; then
+              echo "DRY RUN - would delete release and tag: $tag"
               continue
             fi
 
             echo "DELETE: $tag"
+            curl -fsS -X DELETE \
+              -H "Authorization: Bearer $GH_TOKEN" \
+              -H "Accept: application/vnd.github+json" \
+              "https://api.github.com/repos/$REPO/releases/$id" >/dev/null
 
-            if [ "$DRY_RUN" = "false" ]; then
-              # Delete release
-              curl -s -X DELETE \
-                -H "Authorization: token $GITHUB_TOKEN" \
-                "https://api.github.com/repos/$REPO/releases/$id"
+            # Delete the matching Git tag so it does not accumulate separately.
+            curl -fsS -X DELETE \
+              -H "Authorization: Bearer $GH_TOKEN" \
+              -H "Accept: application/vnd.github+json" \
+              "https://api.github.com/repos/$REPO/git/refs/tags/$tag" >/dev/null || {
+                echo "Warning: release deleted, but tag deletion failed for $tag"
+              }
+            echo "Deleted: $tag"
+          done < <(echo "$releases" | jq -c 'sort_by(.created_at) | reverse | .[]')
 
-              # Delete tag
-              curl -s -X DELETE \
-                -H "Authorization: token $GITHUB_TOKEN" \
-                "https://api.github.com/repos/$REPO/git/refs/tags/$tag"
-
-              echo "Deleted $tag"
-            else
-              echo "[Dry Run] Would delete $tag"
-            fi
-          done
+          echo "Release cleanup finished."
